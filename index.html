@@ -110,7 +110,7 @@ function card(d) {
   ${row('CPU', d.cpu, '--cpu', `${d.cpu.toFixed(0)}%${load}`)}
   ${row('RAM', memUsed / d.mem_total * 100, '--ram', `${gb(memUsed)} / ${gb(d.mem_total)}`)}
   ${d.swap_total ? row('Swap', d.swap_used / d.swap_total * 100, '--warn', `${(d.swap_used / GB).toFixed(1)} / ${(d.swap_total / GB).toFixed(1)} GB`) : ''}
-  ${g ? row('GPU', g.util, '--gpu', `${g.util ?? '?'}%${g.temp ? ` · ${g.temp}°C` : ''}${g.power ? ` · ${Math.round(g.power)} W` : ''}`) : ''}
+  ${g ? row('GPU', g.util, '--gpu', `${g.util ?? '?'}%${g.temp ? ` · ${g.temp}°C` : ''}${g.power ? ` · ${Math.round(g.power)} W` : ''}${g.stale ? ` · as of ${dur(g.stale)} ago (nvidia-smi hangs)` : ''}`) : ''}
   ${g ? row('VRAM', g.mem_used / g.mem_total * 100, '--gpu', `${(g.mem_used / 1024).toFixed(1)} / ${(g.mem_total / 1024).toFixed(0)} GB`) : ''}
   ${spark(d.hist || [])}
   <h3>Disk free</h3>

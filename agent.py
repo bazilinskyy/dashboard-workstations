@@ -1,28 +1,78 @@
 """Print one JSON snapshot of this machine's load. Run by server.py over SSH (forced command)."""
-import glob, json, os, platform, shutil, subprocess, sys, time
+import glob, json, os, platform, shutil, subprocess, sys, tempfile, threading, time
 import psutil
 
 
-def run(cmd):
+def run(cmd, timeout=15):
+    """The command's output, or "" when it fails or is still running after timeout s. Never waits longer: a
+    killed nvidia-smi stuck in the driver on win5090 kept subprocess.run waiting about 100 s more."""
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=15).stdout
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                             text=True)
     except Exception:
         return ""
+    box = []
+    reader = threading.Thread(target=lambda: box.append(p.stdout.read()), daemon=True)
+    reader.start()
+    reader.join(timeout)
+    if reader.is_alive():
+        try:
+            p.kill()  # may only take effect later; nobody waits for it
+        except Exception:
+            pass
+        return ""
+    return box[0] if box else ""
+
+
+GPU_S = 8  # nvidia-smi can take 10+ s while the GPU is busy (CARLA on win5090): at most this for both queries,
+           # so a slow one only leaves the GPU numbers out instead of the whole poll timing out (machine "offline")
+
+
+GPU_CACHE, GPU_STALE_S = os.path.join(tempfile.gettempdir(), "dash_gpu_last.json"), 900
 
 
 def gpus():
+    """GPU numbers; while nvidia-smi hangs (it does on win5090 now and then, for about 100 s) the last good reading
+    of up to GPU_STALE_S ago, with "stale": its age in s. No new nvidia-smi while an earlier one still hangs."""
+    hung = any(p.info["name"] in ("nvidia-smi", "nvidia-smi.exe") and time.time() - (p.info["create_time"] or 0) > GPU_S
+               for p in psutil.process_iter(["name", "create_time"]))
+    out = [] if hung else gpus_now()
+    if out:
+        try:
+            with open(GPU_CACHE, "w") as f:
+                json.dump(dict(time=time.time(), gpus=out), f)
+        except OSError:
+            pass
+        return out
+    try:
+        with open(GPU_CACHE) as f:
+            last = json.load(f)
+    except (OSError, ValueError):
+        return []
+    age = time.time() - last["time"]
+    if age > GPU_STALE_S:
+        return []
+    for g in last["gpus"]:
+        g["stale"] = round(age)
+    return last["gpus"]
+
+
+def gpus_now():
     smi = shutil.which("nvidia-smi") or ("/usr/lib/wsl/lib/nvidia-smi" if os.path.exists("/usr/lib/wsl/lib/nvidia-smi") else None)
     if not smi:
         return []
-    out = []
+    out, end = [], time.time() + GPU_S
     q = "name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw"
-    for line in run([smi, f"--query-gpu={q}", "--format=csv,noheader,nounits"]).splitlines():
+    for line in run([smi, f"--query-gpu={q}", "--format=csv,noheader,nounits"], GPU_S).splitlines():
         f = [x.strip() for x in line.split(",")]
         num = lambda s: float(s) if s.replace(".", "", 1).isdigit() else None
         out.append(dict(name=f[0], util=num(f[1]), mem_used=num(f[2]), mem_total=num(f[3]),
                         temp=num(f[4]), power=num(f[5]), procs=[]))
+    left = end - time.time()
+    if not out or left < 1:
+        return out
     for line in run([smi, "--query-compute-apps=pid,used_memory",
-                     "--format=csv,noheader,nounits"]).splitlines():
+                     "--format=csv,noheader,nounits"], left).splitlines():
         pid, mem = [x.strip() for x in line.split(",")]
         try:
             p = psutil.Process(int(pid))
@@ -137,4 +187,5 @@ def snapshot():
 
 if __name__ == "__main__":
     assert [idle_minutes(t) for t in ("none", ".", "5", "1:05", "2+03:10")] == [0, 0, 5, 65, 3070]
-    print(json.dumps(snapshot()))
+    print(json.dumps(snapshot()), flush=True)
+    os._exit(0)  # do not wait at exit for a reader thread still stuck on a hung nvidia-smi
