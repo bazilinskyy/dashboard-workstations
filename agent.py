@@ -186,6 +186,9 @@ def snapshot():
 
 
 if __name__ == "__main__":
+    import faulthandler  # a run still going after 30 s writes where it is stuck (server.py gives up at 45 s)
+    slow_log = open(os.path.join(tempfile.gettempdir(), "dash_agent_slow.log"), "a")
+    faulthandler.dump_traceback_later(30, file=slow_log)
     assert [idle_minutes(t) for t in ("none", ".", "5", "1:05", "2+03:10")] == [0, 0, 5, 65, 3070]
     print(json.dumps(snapshot()), flush=True)
     os._exit(0)  # do not wait at exit for a reader thread still stuck on a hung nvidia-smi
